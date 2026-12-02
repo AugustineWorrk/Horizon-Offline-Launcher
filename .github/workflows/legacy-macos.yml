@@ -1,0 +1,142 @@
+name: Legacy macOS x64
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_signature:
+        description: Sign with the project's release key (upstream main only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+  HORIZON_TELEMETRY_URL: "off"
+  HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+  LEGACY_TARGET: x86_64-apple-darwin
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - uses: actions/setup-java@v4
+        with:
+          distribution: liberica
+          java-version: "25"
+          architecture: x64
+      - name: Test installation and preparation
+        run: |
+          python3 -m unittest discover -s tests -p test_legacy_macos.py
+          # launcher.yml runs the complete launcher suite on Linux.
+          cargo test --release --locked --manifest-path launcher/Cargo.toml --lib \
+            --target "$LEGACY_TARGET" --features gpui_platform/runtime_shaders \
+            backend::java_tests::selected_jdk_reaches_external_preparers
+          cargo test --release --locked --target "$LEGACY_TARGET" -p horizon-prepare
+      - name: Build Intel executables
+        run: |
+          cargo build --release --locked --manifest-path launcher/Cargo.toml \
+            --target "$LEGACY_TARGET" --features gpui_platform/runtime_shaders
+          cargo build --release --locked --target "$LEGACY_TARGET" \
+            -p horizon-client --bin horizon-client -p horizon-client-lib --bin horizon-ctl \
+            -p horizon-prepare --bin horizon-prepare
+      - name: Build and verify exporters against the pinned Minecraft libraries
+        run: |
+          inputs="$RUNNER_TEMP/legacy-minecraft"
+          python3 tools/ci/legacy_macos_inputs.py "$inputs"
+          binary="target/$LEGACY_TARGET/release/horizon-prepare"
+          "$binary" compile-exporters --root "$PWD" --prepare \
+            --minecraft-dir "$inputs" --server-jar "$inputs/server.jar"
+          prepared="$RUNNER_TEMP/legacy-resource-smoke"
+          HORIZON_PREPARE_JOBS=1 "$binary" --root "$PWD" --minecraft-dir "$inputs" --output "$prepared"
+          test -s "$prepared/horizon-resources.json"
+      - name: Verify the Mach-O target and create the ZIP
+        run: |
+          bundle=$(find .local/exporters -mindepth 2 -maxdepth 2 -name manifest.json)
+          test -f "$bundle"
+          bash tools/ci/package_legacy_macos.sh "$(dirname "$bundle")" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: legacy-build
+          path: dist/Horizon-Legacy-macOS-x64.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  check-test-signature:
+    if: ${{ !inputs.release_signature }}
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: legacy-build
+          path: dist
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Exercise signing and verification with a test key
+        env:
+          EPHEMERAL: "yes"
+        run: |
+          tag="legacy-macos-x64-${GITHUB_SHA}"
+          bash tools/ci/sign_release.sh "$tag" dist/Horizon-Legacy-macOS-x64.zip
+          cargo run --locked --quiet -p horizon-release-sign -- verify --tag "$tag" \
+            --key "$(cat dist/ephemeral.pub)" dist
+          printf '%s\n' "$tag" > dist/signing-tag.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Horizon-Legacy-macOS-x64-test
+          path: dist/
+          if-no-files-found: error
+
+  sign-release:
+    if: inputs.release_signature && github.repository == 'gerdaroot/Horizon-Offline-Launcher' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: legacy-build
+          path: dist
+      - name: Sign the ZIP with the existing release key
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_KEY_NEXT: ${{ secrets.RELEASE_SIGNING_KEY_NEXT }}
+        run: |
+          tag="legacy-macos-x64-${GITHUB_SHA}"
+          bash tools/ci/sign_release.sh "$tag" dist/Horizon-Legacy-macOS-x64.zip
+          test -s dist/SHA256SUMS.sig
+          printf '%s\n' "$tag" > dist/signing-tag.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: legacy-signed-build
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  verify-release:
+    needs: sign-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: legacy-signed-build
+          path: dist
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify with the project's trusted release keys
+        run: |
+          cargo run --locked --quiet -p horizon-release-sign -- verify \
+            --tag "legacy-macos-x64-${GITHUB_SHA}" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Horizon-Legacy-macOS-x64
+          path: dist/
+          if-no-files-found: error

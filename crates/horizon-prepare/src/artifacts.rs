@@ -525,6 +525,46 @@ fn manifest_pins_match(lock: &Lock, manifest: &Value) -> bool {
             == Some(lock.java_major)
 }
 
+/// Prism rewrites native classifiers into artifact names. Check either spelling against
+/// Mojang's hashes so rewritten metadata cannot bring back the superseded FreeType.
+fn freetype_pins_match(lock: &Lock, manifest: &Value) -> bool {
+    let Some(pins) = lock
+        .json
+        .get("minecraft")
+        .and_then(|game| game.get("freetype_sha1"))
+    else {
+        return true;
+    };
+    let Ok(artifacts) = client_library_artifacts(manifest) else {
+        return false;
+    };
+    let mut has_java = false;
+    let mut has_native = false;
+    for (name, artifact) in artifacts {
+        let Some(coordinate) = name.strip_prefix("org.lwjgl:lwjgl-freetype") else {
+            continue;
+        };
+        let canonical = if let Some((classifier, version)) = coordinate
+            .strip_prefix("-natives-")
+            .and_then(|rest| rest.split_once(':'))
+        {
+            format!("org.lwjgl:lwjgl-freetype:{version}:natives-{classifier}")
+        } else {
+            name.to_owned()
+        };
+        let expected = pins.get(&canonical).and_then(Value::as_str);
+        if expected.is_none() || artifact.get("sha1").and_then(Value::as_str) != expected {
+            return false;
+        }
+        if canonical.split(':').count() == 3 {
+            has_java = true;
+        } else {
+            has_native = true;
+        }
+    }
+    has_java && has_native
+}
+
 /// Adds the Maven path to a library whose metadata only has a name and a download URL (Prism's
 /// component metadata). Prism stores a native's classifier in the artifact name, so the name's
 /// own path is where the launcher has the jar.
@@ -680,6 +720,9 @@ pub(crate) fn import_manifest(lock: &Lock, files: &GameFiles) -> Result<Value, S
                     "{} does not describe the pinned {version} release",
                     source.display()
                 ));
+            }
+            if !freetype_pins_match(lock, &manifest) {
+                return Err("Prism's FreeType libraries differ from Mojang's pins. Update the Minecraft 26.3 installation and prepare again.".into());
             }
             if !(destination.exists()
                 && read_json(&destination).is_ok_and(|cached| cached == manifest))
@@ -1336,7 +1379,11 @@ pub fn verify(lock: &Lock) -> Result<Artifacts, String> {
     let server_from_client = source("server_source") == Some("client");
     let accepted = lock.manifest_accepted(&digest(&manifest_path, "sha1")?);
     let manifest = read_json(&manifest_path)?;
-    if !accepted && !(manifest_from_prism && manifest_pins_match(lock, &manifest)) {
+    if !accepted
+        && !(manifest_from_prism
+            && manifest_pins_match(lock, &manifest)
+            && freetype_pins_match(lock, &manifest))
+    {
         return Err("Manifest checksum changed; prepare again with --prepare".into());
     }
     let id = manifest.get("id").and_then(Value::as_str).unwrap_or("");
@@ -2224,6 +2271,41 @@ mod tests {
             !arm
         );
         assert!(native_library_matches(&lib("a:b:1"), &names));
+    }
+
+    #[test]
+    fn rewritten_manifests_must_use_pinned_freetype() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let lock = Lock::read(&root).unwrap();
+        let java = "org.lwjgl:lwjgl-freetype:3.4.3-mojang-2.15.0";
+        let java_sha = "134bc57b83e78a7f954a0f078093e319739d42ea";
+        let native = "org.lwjgl:lwjgl-freetype-natives-macos:3.4.3-mojang-2.15.0";
+        let native_sha = "6a46815640d9ce43533200986a330642a96e9590";
+        let make = |name, sha1, native_sha1| {
+            pyjson::loads(&format!(
+                r#"{{"libraries":[
+                    {{"name":"{name}","downloads":{{"artifact":{{"sha1":"{sha1}"}}}}}},
+                    {{"name":"{native}","downloads":{{"artifact":{{"sha1":"{native_sha1}"}}}}}}
+                ]}}"#
+            ))
+            .unwrap()
+        };
+        assert!(freetype_pins_match(
+            &lock,
+            &make(java, java_sha, native_sha)
+        ));
+        assert!(!freetype_pins_match(
+            &lock,
+            &make(
+                "org.lwjgl:lwjgl-freetype:3.4.3",
+                "d2b12961d44f92860fb1ab501f9c69b7a2975236",
+                native_sha,
+            )
+        ));
+        assert!(!freetype_pins_match(
+            &lock,
+            &make(java, java_sha, "changed")
+        ));
     }
 
     #[test]

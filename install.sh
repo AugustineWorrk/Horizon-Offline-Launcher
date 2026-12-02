@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs Horizon Offline Launcher on Linux (x86-64) or macOS (Apple Silicon), for this user only.
+# Installs Horizon Offline Launcher on Linux (x86-64) or macOS (Intel or Apple Silicon), for this user only.
 #   curl -fsSL https://github.com/gerdaroot/Horizon-Offline-Launcher/releases/latest/download/install.sh | sh
 # Linux: ~/.local/share/horizon-offline-launcher, `horizon-offline-launcher` in ~/.local/bin, and
 # the launcher adds itself to the applications menu when it first starts.
@@ -15,7 +15,16 @@ case "$(uname -s)" in
     DIR="${XDG_DATA_HOME:-$HOME/.local/share}/horizon-offline-launcher"
     ;;
   Darwin)
-    ASSET="horizon-launcher-macos-arm64.zip"
+    ARCH="$(uname -m)"
+    # A translated shell reports x86_64 on Apple Silicon.
+    if [ "$ARCH" = x86_64 ] && [ "$(sysctl -in sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
+      ARCH=arm64
+    fi
+    case "$ARCH" in
+      arm64) ASSET="horizon-launcher-macos-arm64.zip" ;;
+      x86_64) ASSET="horizon-launcher-macos-x64.zip" ;;
+      *) echo "Unsupported macOS architecture: $ARCH" >&2; exit 1 ;;
+    esac
     DIR="$HOME/Applications/Horizon Offline Launcher"
     ;;
   *)

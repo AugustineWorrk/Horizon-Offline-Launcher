@@ -91,8 +91,13 @@ jobs:
       - name: Linux libraries GPUI links to
         if: runner.os == 'Linux'
         run: bash "$GITHUB_WORKSPACE/tools/ci/apt_install.sh" libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev libasound2-dev
+      - name: Build the Intel launcher for Big Sur
+        if: matrix.name == 'macos-x64'
+        run: |
+          echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
+          echo "LAUNCHER_FEATURES=gpui_platform/runtime_shaders" >> "$GITHUB_ENV"
       - name: Metal shaders at run time without the Metal toolchain
-        if: runner.os == 'macOS'
+        if: matrix.name == 'macos'
         run: |
           if ! xcrun metal --version > /dev/null 2>&1; then
             echo "LAUNCHER_FEATURES=gpui_platform/runtime_shaders" >> "$GITHUB_ENV"
