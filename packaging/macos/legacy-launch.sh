@@ -25,5 +25,6 @@ fi
 bundle=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 export HORIZON_LAUNCHER_HOME="$bundle/data"
 export HORIZON_LAUNCHER_NO_SELF_UPDATE=1
+export HORIZON_LEGACY_GPU="${HORIZON_LEGACY_GPU:-1}"
 export HORIZON_PREPARE_JOBS="${HORIZON_PREPARE_JOBS:-1}"
 exec "$bundle/horizon-launcher" "$@"
