@@ -76,8 +76,11 @@ class LegacyMacOS(unittest.TestCase):
             self.assertEqual(result.stdout, "")
         result = subprocess.run(["sh", wrapper, "--version"], env=env,
                                 capture_output=True, text=True, check=True)
-        self.assertEqual(result.stdout.splitlines(),
-                         [str(java), str(java / "bin"), str(bundle / "data"), "--version"])
+        lines = result.stdout.splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertEqual([Path(value).resolve() for value in lines[:3]],
+                         [path.resolve() for path in (java, java / "bin", bundle / "data")])
+        self.assertEqual(lines[3], "--version")
 
 
     @unittest.skipUnless(shutil.which("zip"), "zip is required for packaging")
