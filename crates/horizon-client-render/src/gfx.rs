@@ -91,8 +91,12 @@ pub fn outline_vertices(edges: &[[f64; 6]], camera: glam::DVec3) -> Vec<[f32; 6]
 /// Software adapters spend more time running the culling pass than drawing
 /// the sections it removes. Keep the pass available for explicit A/B checks,
 /// while leaving hardware adapters on the existing default.
+fn legacy_gpu_mode() -> bool {
+    std::env::var("HORIZON_LEGACY_GPU").as_deref() == Ok("1")
+}
+
 fn occlusion_culling_requested(info: &wgpu::AdapterInfo, env: Option<&str>) -> bool {
-    env != Some("0") && (env.is_some() || info.device_type != wgpu::DeviceType::Cpu)
+    !legacy_gpu_mode() && env != Some("0") && (env.is_some() || info.device_type != wgpu::DeviceType::Cpu)
 }
 
 /// `DrawableGizmoPrimitives.getGroup`: a line whose ARGB alpha is 255 joins the
@@ -3304,7 +3308,7 @@ impl Renderer {
             sprite_mips,
             &sprite_textures,
             split,
-            animate::SpriteAnimator::compute(&adapter, &device),
+            !legacy_gpu_mode() && animate::SpriteAnimator::compute(&adapter, &device),
         );
         let active_layer_words = animations.active_layer_words();
         let sprite_unused = device
@@ -4477,7 +4481,7 @@ impl Renderer {
         let entity_capacity = 1 << 14;
         let entity_skin = entity_skin::EntitySkin::new(
             &device,
-            animate::SpriteAnimator::compute(&adapter, &device),
+            !legacy_gpu_mode() && animate::SpriteAnimator::compute(&adapter, &device),
         );
         let entity_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Entity vertices"),
@@ -4487,7 +4491,7 @@ impl Renderer {
         });
         let static_entity_index_quads = 1 << 14;
         let static_entity_indices = Self::quad_indices(&device, static_entity_index_quads);
-        let flat_wanted = flat::wanted(&adapter, &device);
+        let flat_wanted = !legacy_gpu_mode() && flat::wanted(&adapter, &device);
         // Metal draws solid terrain in two passes (`split_solid`): meshes put all
         // their opaque quads first, so each pass draws its part in a run or two.
         crate::mesher::group_parts(adapter.get_info().backend == wgpu::Backend::Metal);
@@ -4578,7 +4582,7 @@ impl Renderer {
                 );
                 visbuffer::Visbuffer::new(&device, &bindings, f, frame_format, &sprite_constants)
             });
-        let multi_draw = device
+        let multi_draw = !legacy_gpu_mode() && device
             .features()
             .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
             && adapter
